@@ -1,0 +1,38 @@
+name: "SchemaWall Postgres Gate"
+description: "Run isolated in-memory PGlite Postgres migrations & CRUD RLS penetration tests on PRs with zero Docker and zero code egress."
+author: "SchemaWall"
+branding:
+  icon: "shield"
+  color: "blue"
+
+inputs:
+  path:
+    description: "Relative path inside the checked-out repository to scan for SQL migrations and workflows"
+    required: false
+    default: "."
+
+runs:
+  using: "composite"
+  steps:
+    - name: Setup Node.js 24
+      uses: actions/setup-node@v4
+      with:
+        node-version: "24"
+
+    - name: Enable Corepack
+      shell: bash
+      env:
+        COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+      run: corepack enable
+
+    - name: Install SchemaWall dependencies
+      shell: bash
+      env:
+        COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+      run: pnpm --dir "${{ github.action_path }}" install --frozen-lockfile
+
+    - name: Run SchemaWall Postgres Gate
+      shell: bash
+      env:
+        COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+      run: pnpm --dir "${{ github.action_path }}" run scan -- "${{ github.workspace }}/${{ inputs.path }}"

@@ -1,0 +1,29 @@
+{
+  "name": "schemawall",
+  "version": "0.2.0",
+  "type": "module",
+  "license": "MIT",
+  "packageManager": "pnpm@11.22.0",
+  "description": "OSS Postgres & Supabase migration RLS & DDL safety gate powered by isolated in-memory PGlite.",
+  "bin": {
+    "schemawall": "dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "scan": "tsx src/cli.ts"
+  },
+  "dependencies": {
+    "@electric-sql/pglite": "^0.6.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}
