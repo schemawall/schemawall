@@ -64,6 +64,7 @@ export interface AnalyzeWorkerInput {
   mode: "analyze";
   migrations: SqlMigrationFile[];
   bootstrapSnapshot?: Uint8Array | null;
+  captureBootstrapSnapshot?: boolean;
   changedTables?: string[];
   allowedPublicTables?: string[];
 }
@@ -75,6 +76,7 @@ export interface AnalyzeWorkerOutput {
   verifiedTables: string[];
   skippedExtensions: string[];
   engineWarnings: string[];
+  bootstrapSnapshot?: Uint8Array;
 }
 
 const SUPABASE_BOOTSTRAP_SQL = `
@@ -381,6 +383,7 @@ async function runCoreAnalysisInWorker(input: AnalyzeWorkerInput): Promise<Analy
 
   let db: PGlite;
   let usedSnapshot = false;
+  let capturedBootstrapSnapshot: Uint8Array | undefined;
   if (input.bootstrapSnapshot && input.bootstrapSnapshot.byteLength > 0) {
     try {
       db = new PGlite({ loadDataDir: new Blob([Buffer.from(input.bootstrapSnapshot)]) });
@@ -396,6 +399,14 @@ async function runCoreAnalysisInWorker(input: AnalyzeWorkerInput): Promise<Analy
   try {
     if (!usedSnapshot) {
       await db.exec(SUPABASE_BOOTSTRAP_SQL);
+      if (input.captureBootstrapSnapshot) {
+        try {
+          const blob = await db.dumpDataDir("gzip");
+          capturedBootstrapSnapshot = new Uint8Array(await blob.arrayBuffer());
+        } catch {
+          // Snapshot caching is an optimization only; never fail analysis.
+        }
+      }
     }
 
     for (const migration of ordered) {
@@ -603,6 +614,7 @@ async function runCoreAnalysisInWorker(input: AnalyzeWorkerInput): Promise<Analy
       verifiedTables,
       skippedExtensions: Array.from(skippedExtSet).sort(),
       engineWarnings,
+      bootstrapSnapshot: capturedBootstrapSnapshot,
     };
   } finally {
     await db.close();

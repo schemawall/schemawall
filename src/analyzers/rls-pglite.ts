@@ -20,7 +20,7 @@ export interface PgliteRlsResult {
   timedOut: boolean;
 }
 
-let cachedSnapshotPromise: Promise<Uint8Array | null> | null = null;
+let cachedSnapshot: Uint8Array | null = null;
 
 function resolveWorkerUrl(): URL {
   const jsUrl = new URL("./pglite-worker.js", import.meta.url);
@@ -39,30 +39,28 @@ function runWorkerWithTimeout<T>(input: WorkerInput, timeoutMs: number): Promise
     });
 
     let settled = false;
-    const timer = setTimeout(() => {
+    const finish = (cb: () => void): void => {
       if (settled) return;
       settled = true;
-      worker.terminate().catch(() => undefined);
-      reject(new Error(`PGlite worker exceeded hard timeout of ${timeoutMs}ms`));
+      clearTimeout(timer);
+      void worker.terminate().catch(() => undefined).finally(cb);
+    };
+
+    const timer = setTimeout(() => {
+      finish(() => reject(new Error(`PGlite worker exceeded hard timeout of ${timeoutMs}ms`)));
     }, timeoutMs);
     timer.unref();
 
     worker.on("message", (msg: { ok: boolean; result?: T; snapshot?: T; error?: string }) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
       if (msg.ok) {
-        resolve((msg.result ?? msg.snapshot) as T);
+        finish(() => resolve((msg.result ?? msg.snapshot) as T));
       } else {
-        reject(new Error(msg.error ?? "PGlite worker returned an error"));
+        finish(() => reject(new Error(msg.error ?? "PGlite worker returned an error")));
       }
     });
 
     worker.on("error", (err) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      reject(err);
+      finish(() => reject(err));
     });
 
     worker.on("exit", (code) => {
@@ -72,15 +70,6 @@ function runWorkerWithTimeout<T>(input: WorkerInput, timeoutMs: number): Promise
       reject(new Error(`PGlite worker exited unexpectedly with code ${code}`));
     });
   });
-}
-
-async function getBootstrapSnapshot(timeoutMs: number): Promise<Uint8Array | null> {
-  if (!cachedSnapshotPromise) {
-    cachedSnapshotPromise = runWorkerWithTimeout<Uint8Array>({ mode: "snapshot" }, Math.max(timeoutMs, 8000)).catch(
-      () => null,
-    );
-  }
-  return cachedSnapshotPromise;
 }
 
 /**
@@ -103,19 +92,27 @@ export async function analyzeRlsWithPglite(
   }
 
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  const bootstrapSnapshot = await getBootstrapSnapshot(timeoutMs);
 
   try {
     const workerOut = await runWorkerWithTimeout<AnalyzeWorkerOutput>(
       {
         mode: "analyze",
         migrations,
-        bootstrapSnapshot,
+        bootstrapSnapshot: cachedSnapshot,
+        captureBootstrapSnapshot: cachedSnapshot === null,
         changedTables: options.changedTables,
         allowedPublicTables: options.allowedPublicTables,
       },
       timeoutMs,
     );
+
+    if (
+      cachedSnapshot === null &&
+      workerOut.bootstrapSnapshot &&
+      workerOut.bootstrapSnapshot.byteLength > 0
+    ) {
+      cachedSnapshot = workerOut.bootstrapSnapshot;
+    }
 
     return {
       findings: workerOut.findings,
