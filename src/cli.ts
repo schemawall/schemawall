@@ -153,7 +153,19 @@ export async function runCli(targetDirArg?: string, options: CliOptions = {}): P
   return result.blocked ? 1 : 0;
 }
 
-const isCliEntry = process.argv[1]?.endsWith("cli.ts") || process.argv[1]?.endsWith("cli.js");
+const resolvedEntryPath = (() => {
+  const arg = process.argv[1];
+  if (!arg) return "";
+  try {
+    return fs.realpathSync(arg);
+  } catch {
+    return arg;
+  }
+})();
+const isCliEntry =
+  resolvedEntryPath.endsWith("cli.ts") ||
+  resolvedEntryPath.endsWith("cli.js") ||
+  path.basename(resolvedEntryPath) === "schemawall";
 if (isCliEntry) {
   const parsed = parseCliArgs(process.argv.slice(2));
   if (parsed.help) {
