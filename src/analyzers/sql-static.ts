@@ -3,6 +3,10 @@ import { extractTargetLines } from "./diff-utils.js";
 
 const SQL_FILE_RE = /\.sql$/i;
 
+/**
+ * Strips SQL line comments (`-- ...`) and block comments (`/* ... * /`) while preserving newlines
+ * and single-quoted string literals so line numbers remain accurate without comment false positives.
+ */
 function stripSqlCommentsPreserveLines(sql: string): string {
   let out = "";
   let i = 0;
@@ -43,7 +47,9 @@ function stripSqlCommentsPreserveLines(sql: string): string {
         out += "'";
         i += 2;
       } else {
-        if (ch === "'") inSingleQuote = false;
+        if (ch === "'") {
+          inSingleQuote = false;
+        }
         i += 1;
       }
       continue;
@@ -78,13 +84,16 @@ function stripSqlCommentsPreserveLines(sql: string): string {
 }
 
 /**
- * Static analyzer for SQL migrations: catches destructive DDL, lock hazards, and permissive RLS policies.
+ * Static analyzer for SQL migrations in PR diffs/files.
+ * Catches destructive DDL, lock hazards, excessive GRANTs, and permissive RLS definitions.
  */
 export function analyzeSqlStatic(prFiles: PrFileInput[]): Finding[] {
   const findings: Finding[] = [];
 
   for (const file of prFiles) {
-    if (!SQL_FILE_RE.test(file.filename)) continue;
+    if (!SQL_FILE_RE.test(file.filename)) {
+      continue;
+    }
 
     const lines = extractTargetLines(file);
     const cleanedLines = stripSqlCommentsPreserveLines(lines.map((l) => l.text).join("\n")).split(
@@ -172,7 +181,8 @@ export function analyzeSqlStatic(prFiles: PrFileInput[]): Finding[] {
       }
 
       if (
-        /\bADD\s+(?:COLUMN\s+)?\w+\b.*\bNOT\s+NULL\b/i.test(clean) &&
+        /\bADD\s+(?:COLUMN\s+)?(?!CONSTRAINT\b)\w+\b.*\bNOT\s+NULL\b/i.test(clean) &&
+        !/\bIS\s+NOT\s+NULL\b/i.test(clean) &&
         !/\bDEFAULT\b/i.test(clean)
       ) {
         findings.push({
@@ -187,8 +197,45 @@ export function analyzeSqlStatic(prFiles: PrFileInput[]): Finding[] {
             "Add the column as nullable (or with a constant DEFAULT), backfill, then add a NOT NULL check constraint.",
         });
       }
+
+      if (
+        /\bGRANT\s+ALL(?:\s+PRIVILEGES)?\s+ON\s+ALL\s+TABLES\s+IN\s+SCHEMA\s+public\s+TO\b[\s\S]*\b(?:anon|PUBLIC)\b/i.test(
+          clean,
+        ) ||
+        /\bGRANT\s+(?:ALL(?:\s+PRIVILEGES)?|INSERT|UPDATE|DELETE)\b[\s\S]*?\bON\s+(?:TABLE\s+)?(?:public\.)?[\w."]+\s+TO\b[\s\S]*\b(?:anon|PUBLIC)\b/i.test(
+          clean,
+        )
+      ) {
+        findings.push({
+          id: "sql-excessive-grant-anon",
+          severity: "critical",
+          category: "db-security",
+          file: file.filename,
+          line: lineNumber,
+          title: "Excessive GRANT to `anon`/`PUBLIC` detected",
+          detail: `\`${clean}\` grants broad or write privileges to unauthenticated \`anon\` / \`PUBLIC\` roles.`,
+          remediation:
+            "Follow least-privilege GRANTs: revoke write/bulk privileges from `anon` and `PUBLIC`.",
+        });
+      } else if (
+        /\bGRANT\s+ALL(?:\s+PRIVILEGES)?\s+ON\s+ALL\s+TABLES\s+IN\s+SCHEMA\s+public\s+TO\b[\s\S]*\bauthenticated\b/i.test(
+          clean,
+        )
+      ) {
+        findings.push({
+          id: "sql-excessive-grant-all",
+          severity: "high",
+          category: "db-security",
+          file: file.filename,
+          line: lineNumber,
+          title: "Broad `GRANT ALL ON ALL TABLES IN SCHEMA public` to `authenticated`",
+          detail: `\`${clean}\` grants blanket DML/DDL-adjacent privileges across every table in \`public\`.`,
+          remediation: "Grant explicit per-table privileges only where needed.",
+        });
+      }
     }
 
+    // Multi-line check for permissive RLS policies: CREATE POLICY ... USING (true) / WITH CHECK (true)
     const policyBlocks = fullText.matchAll(
       /CREATE\s+POLICY\s+["']?([^"'\n]+)["']?\s+ON\s+([\w."]+)[\s\S]*?(?:;|$)/gi,
     );
@@ -214,6 +261,18 @@ export function analyzeSqlStatic(prFiles: PrFileInput[]): Finding[] {
           detail:
             "Policy uses `USING (true)` or `WITH CHECK (true)` for `anon`/`PUBLIC` (or omits `TO authenticated`), allowing unrestricted access.",
           remediation: `Restrict the policy to authenticated owners, e.g. \`TO authenticated USING ((SELECT auth.uid()) = user_id)\`.`,
+        });
+      } else if (hasTrueClause) {
+        findings.push({
+          id: "sql-permissive-rls-authenticated",
+          severity: "high",
+          category: "db-rls",
+          file: file.filename,
+          line,
+          title: `Unscoped RLS policy "${policyName}" on ${tableName} allows cross-tenant access`,
+          detail:
+            "Policy uses `USING (true)` / `WITH CHECK (true)`, allowing any authenticated user to access every tenant's rows.",
+          remediation: `Scope the policy with \`(SELECT auth.uid()) = user_id\` (or tenant membership check).`,
         });
       }
     }

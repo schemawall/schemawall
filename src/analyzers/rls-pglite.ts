@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
-import type { Finding, SqlMigrationFile } from "../types.js";
+import type { AccessMatrixRow, Finding, SqlMigrationFile } from "../types.js";
 import type { AnalyzeWorkerOutput, WorkerInput } from "./pglite-worker.js";
 
 const DEFAULT_TIMEOUT_MS = 8000;
@@ -15,12 +15,26 @@ export interface PgliteAnalyzeOptions {
 export interface PgliteRlsResult {
   findings: Finding[];
   verifiedTables: string[];
+  unverifiedTables: string[];
+  accessMatrix: AccessMatrixRow[];
   skippedExtensions: string[];
   engineWarnings: string[];
   timedOut: boolean;
 }
 
-let cachedSnapshot: Uint8Array | null = null;
+function loadInitialBootstrapSnapshot(): Uint8Array | null {
+  try {
+    const snapshotPath = fileURLToPath(new URL("./bootstrap-snapshot.tar.gz", import.meta.url));
+    if (fs.existsSync(snapshotPath)) {
+      return new Uint8Array(fs.readFileSync(snapshotPath));
+    }
+  } catch {
+    // Pre-baked snapshot is an optimization only; fall back to runtime bootstrap if missing.
+  }
+  return null;
+}
+
+let cachedSnapshot: Uint8Array | null = loadInitialBootstrapSnapshot();
 
 function resolveWorkerUrl(): URL {
   const jsUrl = new URL("./pglite-worker.js", import.meta.url);
@@ -85,6 +99,8 @@ export async function analyzeRlsWithPglite(
     return {
       findings: [],
       verifiedTables: [],
+      unverifiedTables: [],
+      accessMatrix: [],
       skippedExtensions: [],
       engineWarnings: [],
       timedOut: false,
@@ -117,6 +133,8 @@ export async function analyzeRlsWithPglite(
     return {
       findings: workerOut.findings,
       verifiedTables: workerOut.verifiedTables,
+      unverifiedTables: workerOut.unverifiedTables,
+      accessMatrix: workerOut.accessMatrix,
       skippedExtensions: workerOut.skippedExtensions,
       engineWarnings: workerOut.engineWarnings,
       timedOut: false,
@@ -142,6 +160,8 @@ export async function analyzeRlsWithPglite(
         },
       ],
       verifiedTables: [],
+      unverifiedTables: [],
+      accessMatrix: [],
       skippedExtensions: [],
       engineWarnings: [msg],
       timedOut,

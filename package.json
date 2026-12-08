@@ -1,15 +1,37 @@
 {
   "name": "schemawall",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "type": "module",
   "license": "MIT",
   "packageManager": "pnpm@11.22.0",
-  "description": "OSS Postgres & Supabase migration RLS & DDL safety gate powered by isolated in-memory PGlite.",
+  "description": "RLS enabled != RLS working. Deterministic in-memory Postgres (PGlite) RLS attack matrix & DDL safety gate for Supabase/Postgres PRs.",
+  "homepage": "https://schemawall.dev",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/schemawall/schemawall.git"
+  },
+  "keywords": [
+    "supabase",
+    "postgres",
+    "postgresql",
+    "rls",
+    "row-level-security",
+    "pglite",
+    "security",
+    "github-action"
+  ],
   "bin": {
     "schemawall": "dist/cli.js"
   },
+  "files": [
+    "dist",
+    "action.yml",
+    "README.md",
+    "LICENSE"
+  ],
   "scripts": {
     "build": "tsc",
+    "prepublishOnly": "pnpm run typecheck && pnpm run build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "scan": "tsx src/cli.ts"

@@ -19,10 +19,20 @@ runs:
       with:
         node-version: "24"
 
+    - name: Enable Corepack
+      shell: bash
+      env:
+        COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+      run: corepack enable
+
     - name: Install SchemaWall dependencies
       shell: bash
-      run: npx --yes pnpm@11.22.0 --dir "${{ github.action_path }}" install --frozen-lockfile
+      env:
+        COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+      run: pnpm --dir "${{ github.action_path }}" install --frozen-lockfile
 
     - name: Run SchemaWall Postgres Gate
       shell: bash
-      run: '"${{ github.action_path }}/node_modules/.bin/tsx" "${{ github.action_path }}/src/cli.ts" "${{ github.workspace }}/${{ inputs.path }}"'
+      env:
+        COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+      run: pnpm --dir "${{ github.action_path }}" run scan -- "${{ github.workspace }}/${{ inputs.path }}"

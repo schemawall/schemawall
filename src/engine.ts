@@ -1,3 +1,4 @@
+import { analyzeAntiBypass } from "./analyzers/anti-bypass.js";
 import { analyzeRlsWithPglite } from "./analyzers/rls-pglite.js";
 import { analyzeSqlStatic } from "./analyzers/sql-static.js";
 import type { AnalysisInput, AnalysisResult, Finding, Severity } from "./types.js";
@@ -29,49 +30,73 @@ function reconcileStaticWithPglite(
   staticFindings: Finding[],
   pgliteFindings: Finding[],
   verifiedTables: string[],
+  allowedPublicTables?: string[],
 ): Finding[] {
   const verifiedSet = new Set(verifiedTables.map(normalizeTableRef));
+  const allowedSet = new Set((allowedPublicTables ?? []).map(normalizeTableRef));
+
   const reviewTables = new Set<string>();
   const criticalAnonLeakTables = new Set<string>();
-
   for (const f of pgliteFindings) {
     const match = /`public\.([^`]+)`/.exec(f.title);
     const tbl = match?.[1] ? normalizeTableRef(match[1]) : undefined;
     if (!tbl) continue;
     if (f.id === "pglite-public-table-review") {
       reviewTables.add(tbl);
-    } else if (f.id === "pglite-anon-data-leak") {
+    } else if (f.id === "pglite-anon-data-leak" || f.id === "pglite-anon-write-leak") {
       criticalAnonLeakTables.add(tbl);
     }
   }
 
   return staticFindings.filter((f) => {
-    if (f.id !== "sql-permissive-rls-policy") return true;
+    if (f.id !== "sql-permissive-rls-policy") {
+      return true;
+    }
     const onMatch = /\bon\s+([^\s]+)$/i.exec(f.title);
     const tbl = onMatch?.[1] ? normalizeTableRef(onMatch[1]) : undefined;
     if (!tbl) return true;
-    return !(verifiedSet.has(tbl) && reviewTables.has(tbl) && !criticalAnonLeakTables.has(tbl));
+
+    if (allowedSet.has(tbl)) {
+      return false;
+    }
+
+    // If PGlite verified this table as a pure public lookup table (no ownership/PII, no write leak),
+    // avoid blocking on the static `USING (true)` check; the non-blocking PGlite REVIEW warning remains.
+    if (verifiedSet.has(tbl) && reviewTables.has(tbl) && !criticalAnonLeakTables.has(tbl)) {
+      return false;
+    }
+
+    return true;
   });
 }
 
 /**
- * Runs SchemaWall OSS Core analyzers (static DDL SQL + isolated PGlite RLS disabled & anon SELECT checks).
+ * Runs all SchemaWall analyzers (static SQL, isolated PGlite CRUD RLS penetration tests,
+ * and anti-bypass checks) and returns a consolidated verdict.
  */
-export async function runSchemaWallCoreAnalysis(input: AnalysisInput): Promise<AnalysisResult> {
+export async function runSchemaWallAnalysis(input: AnalysisInput): Promise<AnalysisResult> {
   const startedAt = performance.now();
 
   const rawStaticSqlFindings = analyzeSqlStatic(input.prFiles);
+  const antiBypassFindings = analyzeAntiBypass(input.prFiles);
   const pgliteResult = await analyzeRlsWithPglite(input.migrations, {
     timeoutMs: input.pgliteTimeoutMs,
+    changedTables: input.changedTables,
+    allowedPublicTables: input.allowedPublicTables,
   });
 
   const staticSqlFindings = reconcileStaticWithPglite(
     rawStaticSqlFindings,
     pgliteResult.findings,
     pgliteResult.verifiedTables,
+    input.allowedPublicTables,
   );
 
-  const findings = deduplicateFindings([...pgliteResult.findings, ...staticSqlFindings]);
+  const findings = deduplicateFindings([
+    ...pgliteResult.findings,
+    ...staticSqlFindings,
+    ...antiBypassFindings,
+  ]);
 
   let critical = 0;
   let high = 0;
@@ -82,12 +107,22 @@ export async function runSchemaWallCoreAnalysis(input: AnalysisInput): Promise<A
     else warning += 1;
   }
 
+  const executionMs = Math.round(performance.now() - startedAt);
+  const blocked = critical > 0 || high > 0;
+
   return {
-    blocked: critical > 0 || high > 0,
-    summary: { critical, high, warning, total: findings.length },
+    blocked,
+    summary: {
+      critical,
+      high,
+      warning,
+      total: findings.length,
+    },
     findings,
-    executionMs: Math.round(performance.now() - startedAt),
+    executionMs,
     pgliteVerifiedTables: pgliteResult.verifiedTables,
+    pgliteUnverifiedTables: pgliteResult.unverifiedTables,
+    accessMatrix: pgliteResult.accessMatrix,
     pgliteSkippedExtensions: pgliteResult.skippedExtensions,
     pgliteEngineWarnings: pgliteResult.engineWarnings,
     pgliteTimedOut: pgliteResult.timedOut,
